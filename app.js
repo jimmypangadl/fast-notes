@@ -241,7 +241,8 @@ function getExportObject() {
         workshopRepairDataV3: repairData,
         workshopQuickNotesV3: quickNotes,
         workshopPriceMenuV3: workshopMenuData,
-        workshopSyncCodeV3: syncCode
+        workshopSyncCodeV3: syncCode,
+        workshopPrefsV3: userPrefs
     };
 }
 
@@ -328,6 +329,12 @@ function handleImportFile(event) {
             }
             if (typeof parsed.workshopSyncCodeV3 === "string" && parsed.workshopSyncCodeV3.trim()) {
                 saveSyncCode(parsed.workshopSyncCodeV3);
+                updatedAny = true;
+            }
+            if (parsed.workshopPrefsV3 && typeof parsed.workshopPrefsV3 === "object") {
+                userPrefs = { ...defaultUserPrefs, ...parsed.workshopPrefsV3 };
+                saveUserPrefs();
+                applyUserPrefs(false);
                 updatedAny = true;
             }
 
@@ -928,8 +935,8 @@ function clearForm() {
     if (hasContent && typeof captureFormSnapshot === "function") {
         lastClearedSnapshot = captureFormSnapshot();
     }
-    selectedMechanic = "";
-    selectedServiceType = "";
+    selectedMechanic = (typeof userPrefs !== "undefined" && userPrefs.defaultMechanic && mechanics.includes(userPrefs.defaultMechanic)) ? userPrefs.defaultMechanic : "";
+    selectedServiceType = (typeof userPrefs !== "undefined" && userPrefs.defaultService && serviceTypes.includes(userPrefs.defaultService)) ? userPrefs.defaultService : "";
     selectedPickupPref = "";
     selectedIssues.clear();
     customIssuesByCategory = {};
@@ -963,6 +970,7 @@ function clearForm() {
 // Settings Modal Logic
 function openSettings() {
     renderEditor();
+    if (typeof syncPrefsUI === "function") syncPrefsUI();
     document.getElementById("settingsModal").classList.remove("hidden");
 }
 
@@ -973,6 +981,9 @@ function closeSettings() {
 }
 
 function resetToDefault() {
+    userPrefs = { ...defaultUserPrefs };
+    saveUserPrefs();
+    applyUserPrefs(false);
     if (confirm("Reset mechanics, service types, pick up preferences, parts, issues, and quick tags to defaults?")) {
         mechanics = [...defaultMechanics];
         serviceTypes = [...defaultServiceTypes];
@@ -1702,6 +1713,9 @@ async function sendNoteToSync() {
         if (typeof showMenuToast === "function") {
             showMenuToast(`📤 Sent to channel "${syncCode}"`);
         }
+        if (typeof userPrefs !== "undefined" && userPrefs.autoClearOnSend) {
+            clearForm();
+        }
         setTimeout(() => {
             if (sendBtn) {
                 sendBtn.disabled = false;
@@ -2138,7 +2152,7 @@ function renderSuggestDropdown(query) {
     const tokens = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
     const header = document.createElement("div");
     header.className = "scan-suggest-header";
-    header.innerText = `Showing top ${results.length} match${results.length > 1 ? "es" : ""} — tap to preview`;
+    header.innerText = `Showing top ${results.length} match${results.length > 1 ? "es" : ""} — ${(typeof userPrefs !== "undefined" && userPrefs.instantAddSearch) ? "tap to add" : "tap to preview"}`;
     dd.appendChild(header);
 
     results.forEach((item, idx) => {
@@ -2183,14 +2197,19 @@ function selectSuggestionToPreview(item) {
     hideSuggestDropdown();
     const scanInp = document.getElementById("barcode-scan-input");
     if (scanInp) scanInp.value = "";
-    showScanPreview({
+    const partObj = {
         code: item.bc || item.lbc || item.sku,
         sku: item.sku,
         bc: item.bc || item.lbc || "",
         name: item.name,
         price: item.price || 0,
         matched: true
-    });
+    };
+    if (typeof userPrefs !== "undefined" && userPrefs.instantAddSearch) {
+        addPartDirectly(partObj);
+    } else {
+        showScanPreview(partObj);
+    }
 }
 
 function showScanPreview(partObj) {
@@ -2294,14 +2313,19 @@ function handleScanOrLookup(rawVal) {
         hideSuggestDropdown();
         const scanInp = document.getElementById("barcode-scan-input");
         if (scanInp) scanInp.value = "";
-        showScanPreview({
+        const partObj = {
             code,
             sku: hit.sku,
             bc: hit.bc || hit.lbc || code,
             name: hit.name,
             price: hit.price || 0,
             matched: true
-        });
+        };
+        if (typeof userPrefs !== "undefined" && userPrefs.instantAddScan) {
+            addPartDirectly(partObj);
+        } else {
+            showScanPreview(partObj);
+        }
         return;
     }
 
@@ -2768,6 +2792,306 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (toast) toast.classList.add("hidden");
                 clearTimeout(undoToastTimer);
                 if (typeof showMenuToast === "function") showMenuToast("↩️ Restored previous note");
+            }
+        });
+    }
+});
+
+// ==================== v3.5 PRO PREFERENCES & INSTANT PART ADD ====================
+const defaultUserPrefs = {
+    theme: "light",          // "light" | "dark"
+    accent: "default",       // "default" | "ocean" | "teal" | "orange" | "forest"
+    fontSize: "md",          // "sm" | "md" | "lg"
+    density: "standard",     // "compact" | "standard" | "touch"
+    showSummaryBar: true,
+    expandContext: false,
+    expandParts: false,
+    instantAddSearch: true,  // Default ON: tap search suggestion to add directly
+    instantAddScan: false,   // Default OFF: Zebra barcode scan previews first
+    defaultMechanic: "",
+    defaultService: "",
+    autoClearOnSend: false,
+    autoIncludeBreakdown: false
+};
+
+let userPrefs = { ...defaultUserPrefs };
+
+function loadUserPrefs(callback) {
+    const finish = (raw) => {
+        userPrefs = { ...defaultUserPrefs, ...(raw && typeof raw === "object" ? raw : {}) };
+        // Migrate legacy v3.4 theme key if userPrefs not yet saved
+        if (!raw) {
+            if (!hasChromeStorage && localStorage.getItem("workshopThemeV3") === "dark") {
+                userPrefs.theme = "dark";
+            }
+        }
+        applyUserPrefs(true);
+        if (callback) callback();
+    };
+    if (hasChromeStorage) {
+        chrome.storage.local.get(["workshopPrefsV3", "workshopThemeV3"], (res) => {
+            if (!res.workshopPrefsV3 && res.workshopThemeV3 === "dark") {
+                finish({ theme: "dark" });
+            } else {
+                finish(res.workshopPrefsV3);
+            }
+        });
+    } else {
+        try {
+            const saved = localStorage.getItem("workshopPrefsV3");
+            finish(saved ? JSON.parse(saved) : null);
+        } catch (e) {
+            finish(null);
+        }
+    }
+}
+
+function saveUserPrefs() {
+    if (hasChromeStorage) {
+        chrome.storage.local.set({ workshopPrefsV3: userPrefs, workshopThemeV3: userPrefs.theme });
+    } else {
+        localStorage.setItem("workshopPrefsV3", JSON.stringify(userPrefs));
+        localStorage.setItem("workshopThemeV3", userPrefs.theme);
+    }
+}
+
+function setCollapsibleState(headerId, bodyId, shouldExpand) {
+    const h = document.getElementById(headerId);
+    const b = document.getElementById(bodyId);
+    if (!h || !b) return;
+    b.classList.toggle("collapsed", !shouldExpand);
+    h.classList.toggle("is-collapsed", !shouldExpand);
+}
+
+function applyUserPrefs(isInit = false) {
+    // 1. Theme
+    const isDark = userPrefs.theme === "dark";
+    document.body.classList.toggle("dark-theme", isDark);
+    const headerThemeBtn = document.getElementById("btn-toggle-theme");
+    if (headerThemeBtn) headerThemeBtn.innerText = isDark ? "☀️" : "🌙";
+
+    // 2. Accent
+    document.body.classList.remove("accent-ocean", "accent-teal", "accent-orange", "accent-forest");
+    if (userPrefs.accent && userPrefs.accent !== "default") {
+        document.body.classList.add("accent-" + userPrefs.accent);
+    }
+
+    // 3. Font size
+    document.body.classList.remove("font-sm", "font-md", "font-lg");
+    document.body.classList.add("font-" + (userPrefs.fontSize || "md"));
+
+    // 4. Layout density
+    document.body.classList.remove("density-compact", "density-standard", "density-touch");
+    document.body.classList.add("density-" + (userPrefs.density || "standard"));
+
+    // 5. Summary bar visibility
+    const sumBar = document.getElementById("summary-bar");
+    if (sumBar) sumBar.classList.toggle("hidden", !userPrefs.showSummaryBar);
+
+    // 6. Collapsible defaults
+    setCollapsibleState("toggle-context-header", "context-collapse-body", !!userPrefs.expandContext);
+    setCollapsibleState("toggle-parts-header", "parts-collapse-body", !!userPrefs.expandParts);
+
+    // 7. Auto-include breakdown checkbox
+    const chkB = document.getElementById("chk-include-breakdown");
+    if (chkB && isInit) {
+        chkB.checked = !!userPrefs.autoIncludeBreakdown;
+    }
+
+    // 8. Smart default mechanic / service on initial boot (only if nothing selected yet)
+    if (isInit) {
+        if (!selectedMechanic && userPrefs.defaultMechanic && mechanics.includes(userPrefs.defaultMechanic)) {
+            selectedMechanic = userPrefs.defaultMechanic;
+        }
+        if (!selectedServiceType && userPrefs.defaultService && serviceTypes.includes(userPrefs.defaultService)) {
+            selectedServiceType = userPrefs.defaultService;
+        }
+        renderAll();
+    }
+
+    syncPrefsUI();
+}
+
+function populateDefaultSelects() {
+    const mechSel = document.getElementById("pref-default-mech");
+    const svcSel = document.getElementById("pref-default-svc");
+    if (mechSel) {
+        mechSel.innerHTML = `<option value="">None (Blank)</option>`;
+        mechanics.forEach((m) => {
+            const opt = document.createElement("option");
+            opt.value = m;
+            opt.innerText = m;
+            mechSel.appendChild(opt);
+        });
+        mechSel.value = mechanics.includes(userPrefs.defaultMechanic) ? userPrefs.defaultMechanic : "";
+    }
+    if (svcSel) {
+        svcSel.innerHTML = `<option value="">None (Blank)</option>`;
+        serviceTypes.forEach((s) => {
+            const opt = document.createElement("option");
+            opt.value = s;
+            opt.innerText = s;
+            svcSel.appendChild(opt);
+        });
+        svcSel.value = serviceTypes.includes(userPrefs.defaultService) ? userPrefs.defaultService : "";
+    }
+}
+
+function syncPrefsUI() {
+    populateDefaultSelects();
+
+    document.querySelectorAll("#pref-theme-seg .pref-seg-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.val === userPrefs.theme);
+    });
+    document.querySelectorAll("#pref-accent-swatches .swatch-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.accent === userPrefs.accent);
+    });
+    document.querySelectorAll("#pref-font-seg .pref-seg-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.val === userPrefs.fontSize);
+    });
+    document.querySelectorAll("#pref-density-seg .pref-seg-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.val === userPrefs.density);
+    });
+
+    const setChk = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.checked = !!val;
+    };
+    setChk("pref-show-summary", userPrefs.showSummaryBar);
+    setChk("pref-expand-context", userPrefs.expandContext);
+    setChk("pref-expand-parts", userPrefs.expandParts);
+    setChk("pref-instant-search", userPrefs.instantAddSearch);
+    setChk("pref-instant-scan", userPrefs.instantAddScan);
+    setChk("pref-autoclear-send", userPrefs.autoClearOnSend);
+    setChk("pref-auto-breakdown", userPrefs.autoIncludeBreakdown);
+}
+
+function addPartDirectly(partObj) {
+    pendingScannedPart = partObj;
+    confirmAddPendingPart();
+}
+
+function switchSettingsTab(tabKey) {
+    document.querySelectorAll(".settings-tab-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.stab === tabKey);
+    });
+    document.querySelectorAll(".settings-tab-pane").forEach((pane) => {
+        pane.classList.toggle("hidden", pane.id !== "stab-" + tabKey);
+    });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+    // Load preferences after initial data load
+    setTimeout(() => loadUserPrefs(), 30);
+
+    // Settings Tab switching
+    document.querySelectorAll(".settings-tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => switchSettingsTab(btn.dataset.stab));
+    });
+
+    const closeX = document.getElementById("btn-settings-x");
+    if (closeX) closeX.addEventListener("click", closeSettings);
+
+    // Clicking outside Settings modal closes & saves
+    const sModal = document.getElementById("settingsModal");
+    if (sModal) {
+        sModal.addEventListener("click", (e) => {
+            if (e.target === sModal) closeSettings();
+        });
+    }
+
+    // Header theme toggle stays in sync with userPrefs
+    const headerThemeBtn = document.getElementById("btn-toggle-theme");
+    if (headerThemeBtn) {
+        const clone = headerThemeBtn.cloneNode(true);
+        headerThemeBtn.parentNode.replaceChild(clone, headerThemeBtn);
+        clone.addEventListener("click", () => {
+            userPrefs.theme = userPrefs.theme === "dark" ? "light" : "dark";
+            saveUserPrefs();
+            applyUserPrefs(false);
+        });
+    }
+
+    // Preference segmented controls
+    document.querySelectorAll("#pref-theme-seg .pref-seg-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            userPrefs.theme = btn.dataset.val;
+            saveUserPrefs();
+            applyUserPrefs(false);
+        });
+    });
+
+    document.querySelectorAll("#pref-accent-swatches .swatch-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            userPrefs.accent = btn.dataset.accent;
+            saveUserPrefs();
+            applyUserPrefs(false);
+        });
+    });
+
+    document.querySelectorAll("#pref-font-seg .pref-seg-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            userPrefs.fontSize = btn.dataset.val;
+            saveUserPrefs();
+            applyUserPrefs(false);
+        });
+    });
+
+    document.querySelectorAll("#pref-density-seg .pref-seg-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            userPrefs.density = btn.dataset.val;
+            saveUserPrefs();
+            applyUserPrefs(false);
+        });
+    });
+
+    // Preference checkboxes
+    const bindPrefToggle = (id, key, extraFn) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener("change", () => {
+            userPrefs[key] = el.checked;
+            saveUserPrefs();
+            applyUserPrefs(false);
+            if (extraFn) extraFn(el.checked);
+        });
+    };
+
+    bindPrefToggle("pref-show-summary", "showSummaryBar");
+    bindPrefToggle("pref-expand-context", "expandContext");
+    bindPrefToggle("pref-expand-parts", "expandParts");
+    bindPrefToggle("pref-instant-search", "instantAddSearch");
+    bindPrefToggle("pref-instant-scan", "instantAddScan");
+    bindPrefToggle("pref-autoclear-send", "autoClearOnSend");
+    bindPrefToggle("pref-auto-breakdown", "autoIncludeBreakdown", (checked) => {
+        const chkB = document.getElementById("chk-include-breakdown");
+        if (chkB) {
+            chkB.checked = checked;
+            updateLiveNote();
+        }
+    });
+
+    // Default Mechanic & Service dropdowns
+    const mechSel = document.getElementById("pref-default-mech");
+    if (mechSel) {
+        mechSel.addEventListener("change", () => {
+            userPrefs.defaultMechanic = mechSel.value;
+            saveUserPrefs();
+            if (!selectedMechanic && mechSel.value) {
+                selectedMechanic = mechSel.value;
+                renderAll();
+            }
+        });
+    }
+
+    const svcSel = document.getElementById("pref-default-svc");
+    if (svcSel) {
+        svcSel.addEventListener("change", () => {
+            userPrefs.defaultService = svcSel.value;
+            saveUserPrefs();
+            if (!selectedServiceType && svcSel.value) {
+                selectedServiceType = svcSel.value;
+                renderAll();
             }
         });
     }

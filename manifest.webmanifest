@@ -1,7 +1,7 @@
 {
-  "name": "Workshop Fast Notes Pro 3.4",
+  "name": "Workshop Fast Notes Pro 3.5",
   "short_name": "Fast Notes",
-  "description": "Offline-ready Zebra & mobile workshop receive-in app with Color-Coded UI, Live Summary Bar, Sticky Footer, Undo Clear, Dark Mode, and 91k Barcode Scan Preview & Autocomplete.",
+  "description": "Offline-ready Zebra & mobile workshop receive-in app with Instant Part Search Add, Pro Preferences (Themes, Font Size, Layout Density, Smart Defaults), and 91k Barcode Catalog.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

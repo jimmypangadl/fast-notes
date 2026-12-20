@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>Workshop Fast Notes Pro 3.4</title>
+<title>Workshop Fast Notes Pro 3.5</title>
 <meta name="theme-color" content="#1e3a5f">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -16,7 +16,7 @@
 <body>
 <header class="app-header">
     <div class="header-title">
-        <h1>⚡ Fast Notes Pro 3.4</h1>
+        <h1>⚡ Fast Notes Pro 3.5</h1>
     </div>
     <div class="header-actions">
         <button id="btn-toggle-theme" class="btn-header" title="Toggle Dark / Light Mode">🌙</button>
@@ -368,96 +368,270 @@
     </div>
 </main>
 
-<!-- Settings Modal -->
+<!-- Settings Modal (v3.5 Tabbed Pro Preferences) -->
 <div id="settingsModal" class="modal-overlay hidden">
     <div class="modal-content">
-        <!-- Backup & Sync Section -->
-        <div class="backup-box">
-            <div class="backup-box-title">💾 Backup &amp; Sync Settings (Export / Import)</div>
-            <div class="hint-text">Export your setup to JSON to sync across store computers.</div>
-            <div class="backup-btn-row">
-                <button type="button" id="btn-export-config" class="btn-backup primary">📤 Export</button>
-                <button type="button" id="btn-import-config" class="btn-backup">📥 Import</button>
-                <button type="button" id="btn-copy-config" class="btn-backup">📋 Copy JSON</button>
-            </div>
-            <input type="file" id="import-file-input" accept=".json,application/json" class="hidden">
+        <div class="settings-top-bar">
+            <h2>⚙️ Settings &amp; Preferences</h2>
+            <button type="button" id="btn-settings-x" class="btn-small btn-navy">✕ Close</button>
         </div>
 
-        <!-- Phone <-> PC Sync Settings -->
-        <div class="sync-settings-box">
-            <div class="sync-settings-title">📡 Phone ↔ PC Sync (Relay to Hubtiger)</div>
-            <div class="hint-text">Enter the SAME private code on your phone &amp; store PC to beam notes instantly without logging in.</div>
-            <div class="add-row" style="margin-top: 7px;">
-                <input type="text" id="syncCodeInput" class="form-input" placeholder="e.g. fn-store-a8k3p9">
-                <button type="button" id="btn-gen-sync-code" class="btn-small btn-navy" title="Generate random private code">🎲 Random</button>
-            </div>
-            <div id="syncStatusHint" class="sync-status-line">Status: Not configured</div>
+        <div class="settings-tabs" role="tablist">
+            <button type="button" class="settings-tab-btn active" data-stab="prefs">🎨 Preferences</button>
+            <button type="button" class="settings-tab-btn" data-stab="lists">📋 Lists &amp; Data</button>
+            <button type="button" class="settings-tab-btn" data-stab="sync">📡 Sync &amp; Backup</button>
         </div>
 
-        <!-- Parts Barcode Catalog Settings -->
-        <div class="catalog-settings-box">
-            <div class="catalog-settings-title">📦 Parts Barcode Catalog (Zebra Lookup)</div>
-            <div id="catalog-settings-status" class="hint-text">Loading built-in catalog...</div>
-            <div class="backup-btn-row" style="grid-template-columns: 1.4fr 1fr; margin-top: 7px;">
-                <button type="button" id="btn-import-csv-catalog" class="btn-backup primary" style="background:#0f766e; border-color:#0f766e;">📥 Import Custom CSV</button>
-                <button type="button" id="btn-reset-csv-catalog" class="btn-backup" style="color:#0f766e; border-color:#0f766e;">🔄 Reset Built-in</button>
+        <!-- TAB 1: PREFERENCES (Appearance, Layout, Smart Behavior) -->
+        <div id="stab-prefs" class="settings-tab-pane">
+            <div class="pref-card">
+                <div class="pref-card-title">🎨 Appearance &amp; Theme</div>
+
+                <div class="pref-row">
+                    <div class="pref-label-wrap">
+                        <span class="pref-label">Theme Mode</span>
+                        <span class="pref-sub">Light for bright counter, Dark for workshop</span>
+                    </div>
+                    <div class="pref-seg" id="pref-theme-seg">
+                        <button type="button" class="pref-seg-btn" data-val="light">☀️ Light</button>
+                        <button type="button" class="pref-seg-btn" data-val="dark">🌙 Dark</button>
+                    </div>
+                </div>
+
+                <div class="pref-row">
+                    <div class="pref-label-wrap">
+                        <span class="pref-label">Accent Color</span>
+                        <span class="pref-sub">Header &amp; highlight color style</span>
+                    </div>
+                    <div class="swatch-row" id="pref-accent-swatches">
+                        <button type="button" class="swatch-btn active" data-accent="default" title="99 Navy & Red" style="background:linear-gradient(135deg,#1e3a5f 55%,#d32f2f 55%);"></button>
+                        <button type="button" class="swatch-btn" data-accent="ocean" title="Ocean Blue" style="background:linear-gradient(135deg,#0c4a6e 55%,#0284c7 55%);"></button>
+                        <button type="button" class="swatch-btn" data-accent="teal" title="Workshop Teal" style="background:linear-gradient(135deg,#115e59 55%,#0d9488 55%);"></button>
+                        <button type="button" class="swatch-btn" data-accent="orange" title="Slate Orange" style="background:linear-gradient(135deg,#1e293b 55%,#ea580c 55%);"></button>
+                        <button type="button" class="swatch-btn" data-accent="forest" title="Forest Green" style="background:linear-gradient(135deg,#14532d 55%,#16a34a 55%);"></button>
+                    </div>
+                </div>
+
+                <div class="pref-row">
+                    <div class="pref-label-wrap">
+                        <span class="pref-label">Font Size</span>
+                        <span class="pref-sub">Adjust text size for PC sidebar or Zebra</span>
+                    </div>
+                    <div class="pref-seg" id="pref-font-seg">
+                        <button type="button" class="pref-seg-btn" data-val="sm">S</button>
+                        <button type="button" class="pref-seg-btn active" data-val="md">M</button>
+                        <button type="button" class="pref-seg-btn" data-val="lg">L</button>
+                    </div>
+                </div>
             </div>
-            <input type="file" id="import-csv-input" accept=".csv,text/csv" class="hidden">
+
+            <div class="pref-card">
+                <div class="pref-card-title">📐 Layout &amp; Display</div>
+
+                <div class="pref-row">
+                    <div class="pref-label-wrap">
+                        <span class="pref-label">Layout Density</span>
+                        <span class="pref-sub">Compact = less scroll, Touch+ = bigger buttons</span>
+                    </div>
+                    <div class="pref-seg" id="pref-density-seg">
+                        <button type="button" class="pref-seg-btn" data-val="compact">Compact</button>
+                        <button type="button" class="pref-seg-btn active" data-val="standard">Normal</button>
+                        <button type="button" class="pref-seg-btn" data-val="touch">Touch+</button>
+                    </div>
+                </div>
+
+                <div class="pref-row">
+                    <div class="pref-label-wrap">
+                        <span class="pref-label">Top Live Summary Bar</span>
+                        <span class="pref-sub">Sticky bar showing mechanic, issues &amp; quote</span>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="pref-show-summary" checked>
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <div class="pref-row">
+                    <div class="pref-label-wrap">
+                        <span class="pref-label">Expand "Quick Context" by Default</span>
+                        <span class="pref-sub">Keep section 2 open instead of collapsed</span>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="pref-expand-context">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <div class="pref-row">
+                    <div class="pref-label-wrap">
+                        <span class="pref-label">Expand "Parts Quick Pills" by Default</span>
+                        <span class="pref-sub">Keep common part buttons open in section 3</span>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="pref-expand-parts">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="pref-card">
+                <div class="pref-card-title">🧠 Smart Behavior &amp; Workflow</div>
+
+                <div class="pref-row">
+                    <div class="pref-label-wrap">
+                        <span class="pref-label">Instant Add on Part Search</span>
+                        <span class="pref-sub">Tap a dropdown suggestion to add immediately (skip Add Part)</span>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="pref-instant-search" checked>
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <div class="pref-row">
+                    <div class="pref-label-wrap">
+                        <span class="pref-label">Instant Add on Barcode Scan</span>
+                        <span class="pref-sub">Skip preview card when Zebra scans an exact barcode</span>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="pref-instant-scan">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <div class="pref-row">
+                    <div class="pref-label-wrap">
+                        <span class="pref-label">Default Mechanic (Smart Auto-Select)</span>
+                        <span class="pref-sub">Auto-selected on launch &amp; after Clear</span>
+                    </div>
+                    <select id="pref-default-mech" class="form-select pref-select"></select>
+                </div>
+
+                <div class="pref-row">
+                    <div class="pref-label-wrap">
+                        <span class="pref-label">Default Service Type</span>
+                        <span class="pref-sub">Pre-select your most common service tier</span>
+                    </div>
+                    <select id="pref-default-svc" class="form-select pref-select"></select>
+                </div>
+
+                <div class="pref-row">
+                    <div class="pref-label-wrap">
+                        <span class="pref-label">Auto-Clear After Send to PC</span>
+                        <span class="pref-sub">Reset form for next bike once sent (Undo available)</span>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="pref-autoclear-send">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <div class="pref-row">
+                    <div class="pref-label-wrap">
+                        <span class="pref-label">Auto-Include Quote Breakdown</span>
+                        <span class="pref-sub">Include itemized Price Menu items in note by default</span>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="pref-auto-breakdown">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+            </div>
         </div>
 
-        <h2>⚙️ Mechanics</h2>
-        <div class="editor-section">
-            <div id="mechanicsEditorList" class="edit-chip-list"></div>
-            <div class="add-row">
-                <input type="text" id="newMechanicName" class="form-input" placeholder="New Mechanic Name...">
-                <button id="btn-add-mechanic" class="btn-small btn-navy">Add</button>
+        <!-- TAB 2: LISTS & DATA -->
+        <div id="stab-lists" class="settings-tab-pane hidden">
+            <h2>⚙️ Mechanics</h2>
+            <div class="editor-section">
+                <div id="mechanicsEditorList" class="edit-chip-list"></div>
+                <div class="add-row">
+                    <input type="text" id="newMechanicName" class="form-input" placeholder="New Mechanic Name...">
+                    <button id="btn-add-mechanic" class="btn-small btn-navy">Add</button>
+                </div>
+            </div>
+
+            <h2>⚙️ Service Types</h2>
+            <div class="editor-section">
+                <div id="serviceTypesEditorList" class="edit-chip-list"></div>
+                <div class="add-row">
+                    <input type="text" id="newServiceTypeName" class="form-input" placeholder="New Service Type...">
+                    <button id="btn-add-service-type" class="btn-small btn-navy">Add</button>
+                </div>
+            </div>
+
+            <h2>⚙️ Pick Up Preferences</h2>
+            <div class="editor-section">
+                <div id="pickupEditorList" class="edit-chip-list"></div>
+                <div class="add-row">
+                    <input type="text" id="newPickupPrefName" class="form-input" placeholder="e.g. Same Day, In a Week, Call when ready...">
+                    <button id="btn-add-pickup" class="btn-small btn-navy">Add</button>
+                </div>
+            </div>
+
+            <h2>⚙️ Common Parts</h2>
+            <div class="editor-section">
+                <div id="partsEditorList" class="edit-chip-list"></div>
+                <div class="add-row">
+                    <input type="text" id="newPartName" class="form-input" placeholder="New Part (e.g. Hanger, BB)...">
+                    <button id="btn-add-part" class="btn-small btn-navy">Add</button>
+                </div>
+            </div>
+
+            <h2>⚙️ Systems &amp; Issues</h2>
+            <div id="editor-container"></div>
+
+            <div class="editor-section" style="background: #eef2ff; border-color: #c7d2fe;">
+                <h4>➕ Add New System</h4>
+                <div class="add-row">
+                    <input type="text" id="newSystemName" class="form-input" placeholder="New System Name (e.g. Frame)">
+                    <button id="btn-add-system" class="btn-small btn-navy">Add</button>
+                </div>
+            </div>
+
+            <h2>⚙️ Quick Context Tags</h2>
+            <div class="editor-section">
+                <ul class="edit-list" id="quickNotesEditorList"></ul>
+                <div class="add-row">
+                    <input type="text" id="newQuickNoteName" class="form-input" placeholder="New Quick Context Tag...">
+                    <button id="btn-add-tag" class="btn-small btn-navy">Add</button>
+                </div>
             </div>
         </div>
 
-        <h2>⚙️ Service Types</h2>
-        <div class="editor-section">
-            <div id="serviceTypesEditorList" class="edit-chip-list"></div>
-            <div class="add-row">
-                <input type="text" id="newServiceTypeName" class="form-input" placeholder="New Service Type...">
-                <button id="btn-add-service-type" class="btn-small btn-navy">Add</button>
+        <!-- TAB 3: SYNC & BACKUP -->
+        <div id="stab-sync" class="settings-tab-pane hidden">
+            <!-- Backup & Sync Section -->
+            <div class="backup-box">
+                <div class="backup-box-title">💾 Backup &amp; Sync Settings (Export / Import)</div>
+                <div class="hint-text">Export your setup (including Preferences, Lists &amp; Sync Code) to JSON to sync across store computers.</div>
+                <div class="backup-btn-row">
+                    <button type="button" id="btn-export-config" class="btn-backup primary">📤 Export</button>
+                    <button type="button" id="btn-import-config" class="btn-backup">📥 Import</button>
+                    <button type="button" id="btn-copy-config" class="btn-backup">📋 Copy JSON</button>
+                </div>
+                <input type="file" id="import-file-input" accept=".json,application/json" class="hidden">
             </div>
-        </div>
 
-        <h2>⚙️ Pick Up Preferences</h2>
-        <div class="editor-section">
-            <div id="pickupEditorList" class="edit-chip-list"></div>
-            <div class="add-row">
-                <input type="text" id="newPickupPrefName" class="form-input" placeholder="e.g. Same Day, In a Week, Call when ready...">
-                <button id="btn-add-pickup" class="btn-small btn-navy">Add</button>
+            <!-- Phone <-> PC Sync Settings -->
+            <div class="sync-settings-box">
+                <div class="sync-settings-title">📡 Phone ↔ PC Sync (Relay to Hubtiger)</div>
+                <div class="hint-text">Enter the SAME private code on your phone &amp; store PC to beam notes instantly without logging in.</div>
+                <div class="add-row" style="margin-top: 7px;">
+                    <input type="text" id="syncCodeInput" class="form-input" placeholder="e.g. fn-store-a8k3p9">
+                    <button type="button" id="btn-gen-sync-code" class="btn-small btn-navy" title="Generate random private code">🎲 Random</button>
+                </div>
+                <div id="syncStatusHint" class="sync-status-line">Status: Not configured</div>
             </div>
-        </div>
 
-        <h2>⚙️ Common Parts</h2>
-        <div class="editor-section">
-            <div id="partsEditorList" class="edit-chip-list"></div>
-            <div class="add-row">
-                <input type="text" id="newPartName" class="form-input" placeholder="New Part (e.g. Hanger, BB)...">
-                <button id="btn-add-part" class="btn-small btn-navy">Add</button>
-            </div>
-        </div>
-
-        <h2>⚙️ Systems &amp; Issues</h2>
-        <div id="editor-container"></div>
-
-        <div class="editor-section" style="background: #eef2ff; border-color: #c7d2fe;">
-            <h4>➕ Add New System</h4>
-            <div class="add-row">
-                <input type="text" id="newSystemName" class="form-input" placeholder="New System Name (e.g. Frame)">
-                <button id="btn-add-system" class="btn-small btn-navy">Add</button>
-            </div>
-        </div>
-
-        <h2>⚙️ Quick Context Tags</h2>
-        <div class="editor-section">
-            <ul class="edit-list" id="quickNotesEditorList"></ul>
-            <div class="add-row">
-                <input type="text" id="newQuickNoteName" class="form-input" placeholder="New Quick Context Tag...">
-                <button id="btn-add-tag" class="btn-small btn-navy">Add</button>
+            <!-- Parts Barcode Catalog Settings -->
+            <div class="catalog-settings-box">
+                <div class="catalog-settings-title">📦 Parts Barcode Catalog (Zebra Lookup)</div>
+                <div id="catalog-settings-status" class="hint-text">Loading built-in catalog...</div>
+                <div class="backup-btn-row" style="grid-template-columns: 1.4fr 1fr; margin-top: 7px;">
+                    <button type="button" id="btn-import-csv-catalog" class="btn-backup primary" style="background:#0f766e; border-color:#0f766e;">📥 Import Custom CSV</button>
+                    <button type="button" id="btn-reset-csv-catalog" class="btn-backup" style="color:#0f766e; border-color:#0f766e;">🔄 Reset Built-in</button>
+                </div>
+                <input type="file" id="import-csv-input" accept=".csv,text/csv" class="hidden">
             </div>
         </div>
 
@@ -467,7 +641,6 @@
         </div>
     </div>
 </div>
-
 
 <!-- Built-In Workshop Price Menu Modal -->
 <div id="menuModal" class="modal-overlay hidden">
