@@ -1,4 +1,4 @@
-const CACHE_NAME = "fast-notes-pro-v3.0-pwa";
+const CACHE_NAME = "fast-notes-pro-v3.4-zebra";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -6,7 +6,8 @@ const CORE_ASSETS = [
   "./app.js",
   "./manifest.webmanifest",
   "./icon-192.png",
-  "./icon-512.png"
+  "./icon-512.png",
+  "./parts_catalog.json"
 ];
 
 self.addEventListener("install", (event) => {
@@ -29,6 +30,24 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
+  if (!event.request.url.startsWith(self.location.origin)) return;
+
+  // Cache-first for large static catalog JSON for instant offline startup on Zebra
+  if (event.request.url.endsWith("parts_catalog.json")) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        if (cached) return cached;
+        return fetch(event.request).then((res) => {
+          if (res && res.status === 200) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
+          }
+          return res;
+        });
+      })
+    );
+    return;
+  }
 
   event.respondWith(
     fetch(event.request)

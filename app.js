@@ -240,7 +240,8 @@ function getExportObject() {
         workshopCommonPartsV3: commonParts,
         workshopRepairDataV3: repairData,
         workshopQuickNotesV3: quickNotes,
-        workshopPriceMenuV3: workshopMenuData
+        workshopPriceMenuV3: workshopMenuData,
+        workshopSyncCodeV3: syncCode
     };
 }
 
@@ -323,6 +324,10 @@ function handleImportFile(event) {
             if (Array.isArray(parsed.workshopPriceMenuV3) && parsed.workshopPriceMenuV3.length > 0) {
                 workshopMenuData = parsed.workshopPriceMenuV3;
                 saveMenuData();
+                updatedAny = true;
+            }
+            if (typeof parsed.workshopSyncCodeV3 === "string" && parsed.workshopSyncCodeV3.trim()) {
+                saveSyncCode(parsed.workshopSyncCodeV3);
                 updatedAny = true;
             }
 
@@ -823,7 +828,15 @@ function updateLiveNote() {
     selectedQuickNotes.forEach((note) => contextLines.push(`- ${note}`));
     if (customNotes) contextLines.push(`- ${customNotes}`);
 
-    let partsList = Array.from(selectedParts);
+    let partsList = [];
+    if (typeof scannedParts !== "undefined" && scannedParts.length > 0) {
+        scannedParts.forEach((p) => {
+            const qtyTag = p.qty > 1 ? ` x${p.qty}` : "";
+            const label = p.matched ? `${p.name} [${p.sku}]${qtyTag}` : `${p.name}${qtyTag}`;
+            partsList.push(label);
+        });
+    }
+    selectedParts.forEach((p) => partsList.push(p));
     if (customPart) partsList.push(customPart);
 
     let pickupText = "";
@@ -841,6 +854,7 @@ function updateLiveNote() {
 
     if (jobInfoLines.length === 0 && issueLines.length === 0 && contextLines.length === 0 && !hasPartsOrQuote) {
         document.getElementById("outputLog").value = "";
+        if (typeof updateSummaryAndBadges === "function") updateSummaryAndBadges();
         return;
     }
 
@@ -880,6 +894,7 @@ function updateLiveNote() {
     }
 
     document.getElementById("outputLog").value = logEntry.trim();
+    if (typeof updateSummaryAndBadges === "function") updateSummaryAndBadges();
 }
 
 function copyLog() {
@@ -892,7 +907,7 @@ function copyLog() {
     const copyBtn = document.getElementById("btn-copy");
     const showCopied = () => {
         copyBtn.innerText = "✅ Copied!";
-        setTimeout(() => { copyBtn.innerText = "📋 Copy to Portal"; }, 1800);
+        setTimeout(() => { copyBtn.innerText = "📋 Copy Note"; }, 1800);
     };
 
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -909,6 +924,10 @@ function copyLog() {
 }
 
 function clearForm() {
+    const hasContent = document.getElementById("outputLog").value.trim() !== "" || selectedIssues.size > 0 || (typeof scannedParts !== "undefined" && scannedParts.length > 0);
+    if (hasContent && typeof captureFormSnapshot === "function") {
+        lastClearedSnapshot = captureFormSnapshot();
+    }
     selectedMechanic = "";
     selectedServiceType = "";
     selectedPickupPref = "";
@@ -927,9 +946,18 @@ function clearForm() {
         selectedQuoteItems = [];
         if (typeof renderSelectedQuoteItems === "function") renderSelectedQuoteItems();
     }
+    if (typeof scannedParts !== "undefined") {
+        scannedParts = [];
+        if (typeof renderScannedParts === "function") renderScannedParts();
+    }
+    const scanEl = document.getElementById("barcode-scan-input");
+    if (scanEl) scanEl.value = "";
+    if (typeof clearScanPreview === "function") clearScanPreview();
+    if (typeof hideSuggestDropdown === "function") hideSuggestDropdown();
     document.getElementById("outputLog").value = "";
     toggleOrderSource();
     renderAll();
+    if (hasContent && typeof showUndoToast === "function") showUndoToast();
 }
 
 // Settings Modal Logic
@@ -1466,6 +1494,368 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 });
 
+
+// ==================== PHONE <-> PC SYNC (NTFY.SH RELAY) ====================
+let syncCode = "";
+let syncEventSource = null;
+let inboxMessages = [];
+let unreadInboxCount = 0;
+let lastSentMsgId = "";
+
+function sanitizeSyncCode(raw) {
+    return String(raw || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+}
+
+function generateRandomSyncCode() {
+    const chars = "abcdefghjkmnpqrstuvwxyz23456789";
+    let rand = "";
+    for (let i = 0; i < 8; i++) {
+        rand += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return "fn-shop-" + rand;
+}
+
+function loadSyncCode(callback) {
+    if (hasChromeStorage) {
+        chrome.storage.local.get(["workshopSyncCodeV3"], (res) => {
+            syncCode = sanitizeSyncCode(res.workshopSyncCodeV3 || "");
+            if (callback) callback();
+        });
+    } else {
+        syncCode = sanitizeSyncCode(localStorage.getItem("workshopSyncCodeV3") || "");
+        if (callback) callback();
+    }
+}
+
+function saveSyncCode(code) {
+    syncCode = sanitizeSyncCode(code);
+    if (hasChromeStorage) {
+        chrome.storage.local.set({ workshopSyncCodeV3: syncCode });
+    } else {
+        localStorage.setItem("workshopSyncCodeV3", syncCode);
+    }
+    updateSyncStatusUI();
+    startSyncListener();
+}
+
+function updateSyncStatusUI() {
+    const inp = document.getElementById("syncCodeInput");
+    const statusEl = document.getElementById("syncStatusHint");
+    const chanLabel = document.getElementById("inbox-channel-label");
+    if (inp && document.activeElement !== inp) {
+        inp.value = syncCode;
+    }
+    if (statusEl) {
+        statusEl.innerText = syncCode
+            ? `🟢 Active channel: ${syncCode}`
+            : "⚪ Not configured — enter a private code or tap 🎲 Random";
+    }
+    if (chanLabel) {
+        chanLabel.innerText = syncCode || "Not set";
+    }
+}
+
+function updateInboxBadge() {
+    const badge = document.getElementById("inbox-badge");
+    if (!badge) return;
+    if (unreadInboxCount > 0) {
+        badge.innerText = unreadInboxCount > 9 ? "9+" : String(unreadInboxCount);
+        badge.classList.remove("hidden");
+    } else {
+        badge.classList.add("hidden");
+    }
+}
+
+function formatSyncTime(unixSec) {
+    if (!unixSec) return "";
+    const d = new Date(unixSec * 1000);
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function addIncomingMessage(msgObj, isLive) {
+    if (!msgObj || msgObj.event !== "message" || !msgObj.message) return;
+    if (inboxMessages.some((m) => m.id === msgObj.id)) return;
+
+    inboxMessages.unshift({
+        id: msgObj.id,
+        time: msgObj.time,
+        title: msgObj.title || "Workshop Note",
+        message: msgObj.message
+    });
+    if (inboxMessages.length > 20) {
+        inboxMessages = inboxMessages.slice(0, 20);
+    }
+
+    const modalOpen = !document.getElementById("inboxModal").classList.contains("hidden");
+    if (modalOpen) {
+        renderInboxList();
+    } else if (isLive && msgObj.id !== lastSentMsgId) {
+        unreadInboxCount += 1;
+        updateInboxBadge();
+        if (typeof showMenuToast === "function") {
+            showMenuToast(`📥 Received: ${msgObj.title || "New Note"}`);
+        }
+    }
+}
+
+async function pollInboxMessages(showFeedback = false) {
+    if (!syncCode) {
+        inboxMessages = [];
+        renderInboxList();
+        return;
+    }
+    const refreshBtn = document.getElementById("btn-refresh-inbox");
+    if (showFeedback && refreshBtn) refreshBtn.innerText = "⏳ ...";
+    try {
+        const url = `https://ntfy.sh/${encodeURIComponent(syncCode)}/json?poll=1&since=12h`;
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const text = await res.text();
+        const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+        lines.forEach((line) => {
+            try {
+                const parsed = JSON.parse(line);
+                addIncomingMessage(parsed, false);
+            } catch (e) {}
+        });
+        inboxMessages.sort((a, b) => (b.time || 0) - (a.time || 0));
+        renderInboxList();
+        if (showFeedback && typeof showMenuToast === "function") {
+            showMenuToast(`🔄 Synced (${inboxMessages.length} notes in last 12h)`);
+        }
+    } catch (err) {
+        if (showFeedback && typeof showMenuToast === "function") {
+            showMenuToast("⚠️ Offline or unable to reach sync server");
+        }
+    } finally {
+        if (showFeedback && refreshBtn) refreshBtn.innerText = "🔄 Refresh";
+    }
+}
+
+function startSyncListener() {
+    if (syncEventSource) {
+        syncEventSource.close();
+        syncEventSource = null;
+    }
+    inboxMessages = [];
+    unreadInboxCount = 0;
+    updateInboxBadge();
+
+    if (!syncCode) return;
+
+    pollInboxMessages(false);
+
+    try {
+        const sseUrl = `https://ntfy.sh/${encodeURIComponent(syncCode)}/sse`;
+        syncEventSource = new EventSource(sseUrl);
+        syncEventSource.onmessage = (event) => {
+            try {
+                const data = JSON.parse(event.data);
+                addIncomingMessage(data, true);
+            } catch (e) {}
+        };
+    } catch (err) {
+        console.warn("SSE listener unavailable:", err);
+    }
+}
+
+async function sendNoteToSync() {
+    const noteText = document.getElementById("outputLog").value.trim();
+    if (!noteText) {
+        alert("No note to send yet! Select an option or issue first.");
+        return;
+    }
+
+    if (!syncCode) {
+        alert("Please set a Store Sync Code in Settings first (use the same code on your phone & PC).");
+        openSettings();
+        const inp = document.getElementById("syncCodeInput");
+        if (inp) inp.focus();
+        return;
+    }
+
+    const sendBtn = document.getElementById("btn-sync-send");
+    const origText = sendBtn ? sendBtn.innerText : "";
+    if (sendBtn) {
+        sendBtn.disabled = true;
+        sendBtn.innerText = "⏳ Sending...";
+    }
+
+    // Build ASCII-safe header title for HTTP fetch compliance
+    const rawTitle = [selectedMechanic, selectedServiceType].filter(Boolean).join(" - ") || "Workshop Note";
+    const safeTitle = rawTitle.replace(/[^\x20-\x7E]/g, "").trim() || "Workshop Note";
+
+    try {
+        const res = await fetch(`https://ntfy.sh/${encodeURIComponent(syncCode)}`, {
+            method: "POST",
+            body: noteText,
+            headers: {
+                "Title": safeTitle
+            }
+        });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json().catch(() => ({}));
+        if (data && data.id) {
+            lastSentMsgId = data.id;
+        }
+        if (sendBtn) sendBtn.innerText = "✅ Sent to PC!";
+        if (typeof showMenuToast === "function") {
+            showMenuToast(`📤 Sent to channel "${syncCode}"`);
+        }
+        setTimeout(() => {
+            if (sendBtn) {
+                sendBtn.disabled = false;
+                sendBtn.innerText = origText;
+            }
+        }, 1800);
+    } catch (err) {
+        if (sendBtn) {
+            sendBtn.disabled = false;
+            sendBtn.innerText = origText;
+        }
+        alert("Send failed: Please check internet connection and try again.");
+    }
+}
+
+function renderInboxList() {
+    const listEl = document.getElementById("inbox-list");
+    if (!listEl) return;
+    listEl.innerHTML = "";
+
+    if (!syncCode) {
+        listEl.innerHTML = `<div class="hint-text" style="text-align:center; padding:18px;">No Sync Code set yet. Click <strong>⚙️ Set Code</strong> above to pair your phone and PC.</div>`;
+        return;
+    }
+
+    if (inboxMessages.length === 0) {
+        listEl.innerHTML = `<div class="hint-text" style="text-align:center; padding:18px;">No notes received in the last 12 hours on channel <strong>${syncCode}</strong>.<br>Send a note from your phone and it will appear here instantly!</div>`;
+        return;
+    }
+
+    inboxMessages.forEach((item) => {
+        const card = document.createElement("div");
+        card.className = "inbox-card";
+
+        const head = document.createElement("div");
+        head.className = "inbox-card-head";
+        const titleEl = document.createElement("span");
+        titleEl.className = "inbox-card-title";
+        titleEl.innerText = "📝 " + item.title;
+        const timeEl = document.createElement("span");
+        timeEl.className = "inbox-card-time";
+        timeEl.innerText = formatSyncTime(item.time);
+        head.appendChild(titleEl);
+        head.appendChild(timeEl);
+
+        const bodyEl = document.createElement("div");
+        bodyEl.className = "inbox-card-body";
+        bodyEl.innerText = item.message;
+
+        const actions = document.createElement("div");
+        actions.className = "inbox-card-actions";
+
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "btn-inbox-copy";
+        copyBtn.innerText = "📋 Copy for Hubtiger";
+        copyBtn.addEventListener("click", () => {
+            const done = () => {
+                copyBtn.innerText = "✅ Copied!";
+                setTimeout(() => { copyBtn.innerText = "📋 Copy for Hubtiger"; }, 1600);
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(item.message).then(done).catch(() => fallbackCopyText(item.message, done));
+            } else {
+                fallbackCopyText(item.message, done);
+            }
+        });
+
+        const loadBtn = document.createElement("button");
+        loadBtn.type = "button";
+        loadBtn.className = "btn-inbox-load";
+        loadBtn.innerText = "⬇️ Load";
+        loadBtn.addEventListener("click", () => {
+            document.getElementById("outputLog").value = item.message;
+            document.getElementById("inboxModal").classList.add("hidden");
+            if (typeof showMenuToast === "function") showMenuToast("⬇️ Loaded into note box");
+        });
+
+        actions.appendChild(copyBtn);
+        actions.appendChild(loadBtn);
+
+        card.appendChild(head);
+        card.appendChild(bodyEl);
+        card.appendChild(actions);
+        listEl.appendChild(card);
+    });
+}
+
+function openInboxModal() {
+    unreadInboxCount = 0;
+    updateInboxBadge();
+    updateSyncStatusUI();
+    renderInboxList();
+    document.getElementById("inboxModal").classList.remove("hidden");
+    if (syncCode) pollInboxMessages(false);
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+    loadSyncCode(() => {
+        updateSyncStatusUI();
+        startSyncListener();
+    });
+
+    const sendBtn = document.getElementById("btn-sync-send");
+    const openInboxBtn = document.getElementById("btn-open-inbox");
+    const closeInboxBtn = document.getElementById("btn-close-inbox");
+    const refreshInboxBtn = document.getElementById("btn-refresh-inbox");
+    const inboxSettingsBtn = document.getElementById("btn-inbox-open-settings");
+    const inboxModal = document.getElementById("inboxModal");
+    const genCodeBtn = document.getElementById("btn-gen-sync-code");
+    const syncCodeInp = document.getElementById("syncCodeInput");
+    const settingsDoneBtn = document.getElementById("btn-settings-done");
+
+    if (sendBtn) sendBtn.addEventListener("click", sendNoteToSync);
+    if (openInboxBtn) openInboxBtn.addEventListener("click", openInboxModal);
+    if (closeInboxBtn) closeInboxBtn.addEventListener("click", () => inboxModal.classList.add("hidden"));
+    if (refreshInboxBtn) refreshInboxBtn.addEventListener("click", () => pollInboxMessages(true));
+    if (inboxSettingsBtn) {
+        inboxSettingsBtn.addEventListener("click", () => {
+            inboxModal.classList.add("hidden");
+            openSettings();
+            setTimeout(() => {
+                const inp = document.getElementById("syncCodeInput");
+                if (inp) inp.focus();
+            }, 60);
+        });
+    }
+    if (inboxModal) {
+        inboxModal.addEventListener("click", (e) => {
+            if (e.target === inboxModal) inboxModal.classList.add("hidden");
+        });
+    }
+    if (genCodeBtn) {
+        genCodeBtn.addEventListener("click", () => {
+            const newCode = generateRandomSyncCode();
+            if (syncCodeInp) syncCodeInp.value = newCode;
+            saveSyncCode(newCode);
+        });
+    }
+    if (syncCodeInp) {
+        syncCodeInp.addEventListener("change", () => {
+            saveSyncCode(syncCodeInp.value);
+        });
+    }
+    if (settingsDoneBtn) {
+        settingsDoneBtn.addEventListener("click", () => {
+            if (syncCodeInp && sanitizeSyncCode(syncCodeInp.value) !== syncCode) {
+                saveSyncCode(syncCodeInp.value);
+            }
+        });
+    }
+});
+
+
 // ==================== PWA SERVICE WORKER & INSTALL PROMPT ====================
 let deferredInstallPrompt = null;
 
@@ -1480,9 +1870,7 @@ window.addEventListener("appinstalled", () => {
     deferredInstallPrompt = null;
     const installBtn = document.getElementById("btn-install-pwa");
     if (installBtn) installBtn.classList.add("hidden");
-    if (typeof showMenuToast === "function") {
-        showMenuToast("✅ App installed! Ready for offline use.");
-    }
+    if (typeof showMenuToast === "function") showMenuToast("✅ App installed! Ready for offline use.");
 });
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -1502,6 +1890,885 @@ document.addEventListener("DOMContentLoaded", () => {
             navigator.serviceWorker.register("./sw.js").catch((err) => {
                 console.warn("SW registration skipped:", err);
             });
+        });
+    }
+});
+
+// ==================== ZEBRA BARCODE SCANNER, PREVIEW & AUTOCOMPLETE SEARCH ====================
+let catalogBarcodeMap = new Map(); // normalized code -> { bc, lbc, sku, name, price }
+let catalogSearchList = [];        // flat array for instant substring autocomplete
+let catalogCount = 0;
+let catalogSourceLabel = "Built-in";
+let scannedParts = [];             // confirmed parts: { code, sku, name, price, qty, matched }
+let pendingScannedPart = null;     // previewed part awaiting user Add/Cancel
+let suppressSoftKbd = false;
+let suggestTimer = null;
+let currentSuggestions = [];
+let activeSuggestIdx = -1;
+
+const IDB_NAME = "FastNotesCatalogDB";
+const IDB_STORE = "catalog";
+
+function openCatalogDB() {
+    return new Promise((resolve, reject) => {
+        if (!window.indexedDB) return reject(new Error("IndexedDB unavailable"));
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = (e) => {
+            const db = e.target.result;
+            if (!db.objectStoreNames.contains(IDB_STORE)) {
+                db.createObjectStore(IDB_STORE);
+            }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+}
+
+async function idbGetCatalog() {
+    try {
+        const db = await openCatalogDB();
+        return await new Promise((resolve, reject) => {
+            const tx = db.transaction(IDB_STORE, "readonly");
+            const req = tx.objectStore(IDB_STORE).get("customCatalog");
+            req.onsuccess = () => resolve(req.result || null);
+            req.onerror = () => reject(req.error);
+        });
+    } catch (e) {
+        return null;
+    }
+}
+
+async function idbSetCatalog(records, label) {
+    try {
+        const db = await openCatalogDB();
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction(IDB_STORE, "readwrite");
+            tx.objectStore(IDB_STORE).put({ records, label }, "customCatalog");
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    } catch (e) {
+        console.warn("IndexedDB save failed:", e);
+    }
+}
+
+async function idbClearCatalog() {
+    try {
+        const db = await openCatalogDB();
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction(IDB_STORE, "readwrite");
+            tx.objectStore(IDB_STORE).delete("customCatalog");
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    } catch (e) {}
+}
+
+function normalizeScanKey(str) {
+    return String(str || "").trim().toUpperCase();
+}
+
+function escapeHtml(str) {
+    return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+}
+
+function highlightTokens(text, tokens) {
+    let safe = escapeHtml(text);
+    if (!tokens || tokens.length === 0) return safe;
+    const escapedTokens = tokens
+        .filter((t) => t.length >= 2)
+        .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    if (escapedTokens.length === 0) return safe;
+    const re = new RegExp(`(${escapedTokens.join("|")})`, "gi");
+    return safe.replace(re, "<mark>$1</mark>");
+}
+
+function indexCatalogRecords(records, label) {
+    catalogBarcodeMap.clear();
+    catalogSearchList = [];
+    let count = 0;
+    for (let i = 0; i < records.length; i++) {
+        const r = records[i];
+        // Tuple: [barcode, label_barcode, sku, name, optional_price]
+        const rawBc = String(r[0] || "").trim();
+        const rawLbc = String(r[1] || "").trim();
+        const rawSku = String(r[2] || "").trim();
+        const name = String(r[3] || "").trim();
+        const price = r.length > 4 && r[4] ? parseFloat(r[4]) || 0 : 0;
+        if (!name) continue;
+
+        const bc = normalizeScanKey(rawBc);
+        const lbc = normalizeScanKey(rawLbc);
+        const sku = normalizeScanKey(rawSku);
+
+        const entry = {
+            bc: rawBc,
+            lbc: rawLbc,
+            sku: rawSku || rawLbc || rawBc || "",
+            name,
+            price,
+            searchStr: `${rawSku} ${name} ${rawBc} ${rawLbc}`.toLowerCase()
+        };
+
+        if (bc) catalogBarcodeMap.set(bc, entry);
+        if (lbc) catalogBarcodeMap.set(lbc, entry);
+        if (sku) catalogBarcodeMap.set(sku, entry);
+        catalogSearchList.push(entry);
+        count++;
+    }
+    catalogCount = count;
+    catalogSourceLabel = label;
+    updateCatalogStatusUI();
+}
+
+function updateCatalogStatusUI() {
+    const badge = document.getElementById("catalog-status-badge");
+    const settingsStatus = document.getElementById("catalog-settings-status");
+    const fmt = catalogCount.toLocaleString();
+    if (badge) {
+        badge.innerText = catalogCount > 0 ? `📦 ${fmt} ready` : "⚠️ No catalog";
+    }
+    if (settingsStatus) {
+        settingsStatus.innerText = catalogCount > 0
+            ? `Active: ${fmt} items (${catalogSourceLabel}). Supports Barcode, Label Barcode, SKU & live search.`
+            : "No catalog loaded. Import a CSV or reset built-in catalog.";
+    }
+}
+
+async function initPartsCatalog() {
+    const custom = await idbGetCatalog();
+    if (custom && Array.isArray(custom.records) && custom.records.length > 0) {
+        indexCatalogRecords(custom.records, custom.label || "Custom CSV");
+        return;
+    }
+    try {
+        const url = (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getURL)
+            ? chrome.runtime.getURL("parts_catalog.json")
+            : "./parts_catalog.json";
+        const res = await fetch(url);
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const records = await res.json();
+        indexCatalogRecords(records, "Built-in Stocktake Catalog");
+    } catch (err) {
+        console.warn("Catalog load failed:", err);
+        catalogCount = 0;
+        updateCatalogStatusUI();
+    }
+}
+
+function lookupBarcode(rawCode) {
+    const key = normalizeScanKey(rawCode);
+    if (!key) return null;
+    if (catalogBarcodeMap.has(key)) return catalogBarcodeMap.get(key);
+    const stripped = key.replace(/^0+/, "");
+    if (stripped && catalogBarcodeMap.has(stripped)) return catalogBarcodeMap.get(stripped);
+    if (/^\d{12}$/.test(key) && catalogBarcodeMap.has("0" + key)) {
+        return catalogBarcodeMap.get("0" + key);
+    }
+    return null;
+}
+
+// Fast multi-token autocomplete search across 91k items
+function searchCatalogSuggestions(rawQuery, limit = 20) {
+    const q = String(rawQuery || "").trim().toLowerCase();
+    if (q.length < 2 || catalogSearchList.length === 0) return [];
+    const tokens = q.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return [];
+
+    const exactOrPrefix = [];
+    const subMatches = [];
+    const maxCollect = 60;
+
+    for (let i = 0; i < catalogSearchList.length; i++) {
+        const item = catalogSearchList[i];
+        const s = item.searchStr;
+        let allMatch = true;
+        for (let t = 0; t < tokens.length; t++) {
+            if (s.indexOf(tokens[t]) === -1) {
+                allMatch = false;
+                break;
+            }
+        }
+        if (!allMatch) continue;
+
+        const skuLower = item.sku.toLowerCase();
+        const isPriority = skuLower.includes(q) || item.name.toLowerCase().includes(q);
+        if (isPriority) {
+            exactOrPrefix.push(item);
+            if (exactOrPrefix.length >= limit) break;
+        } else if (subMatches.length < maxCollect) {
+            subMatches.push(item);
+        }
+    }
+
+    return exactOrPrefix.concat(subMatches).slice(0, limit);
+}
+
+function hideSuggestDropdown() {
+    const dd = document.getElementById("scan-suggest-dropdown");
+    if (dd) dd.classList.add("hidden");
+    currentSuggestions = [];
+    activeSuggestIdx = -1;
+}
+
+function renderSuggestDropdown(query) {
+    const dd = document.getElementById("scan-suggest-dropdown");
+    if (!dd) return;
+    const trimmed = String(query || "").trim();
+    if (trimmed.length < 2) {
+        hideSuggestDropdown();
+        return;
+    }
+
+    const results = searchCatalogSuggestions(trimmed, 20);
+    currentSuggestions = results;
+    activeSuggestIdx = -1;
+    dd.innerHTML = "";
+
+    if (results.length === 0) {
+        dd.innerHTML = `<div class="scan-suggest-empty">No matching parts for "${escapeHtml(trimmed)}". Press Enter to preview raw code.</div>`;
+        dd.classList.remove("hidden");
+        return;
+    }
+
+    const tokens = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
+    const header = document.createElement("div");
+    header.className = "scan-suggest-header";
+    header.innerText = `Showing top ${results.length} match${results.length > 1 ? "es" : ""} — tap to preview`;
+    dd.appendChild(header);
+
+    results.forEach((item, idx) => {
+        const row = document.createElement("div");
+        row.className = "scan-suggest-item";
+        row.dataset.idx = String(idx);
+
+        const bcDisplay = item.bc || item.lbc || "";
+        const priceHtml = item.price > 0 ? `<span class="scan-preview-price">$${item.price}</span>` : "";
+
+        row.innerHTML = `
+            <div class="scan-suggest-top">
+                <span class="scanned-part-sku">${highlightTokens(item.sku, tokens)}</span>
+                <span class="scan-suggest-bc">${escapeHtml(bcDisplay)} ${priceHtml}</span>
+            </div>
+            <div class="scan-suggest-name">${highlightTokens(item.name, tokens)}</div>
+        `;
+
+        row.addEventListener("mousedown", (e) => {
+            // mousedown fires before input blur
+            e.preventDefault();
+            selectSuggestionToPreview(item);
+        });
+        dd.appendChild(row);
+    });
+
+    dd.classList.remove("hidden");
+}
+
+function updateActiveSuggestHighlight() {
+    const dd = document.getElementById("scan-suggest-dropdown");
+    if (!dd) return;
+    const rows = dd.querySelectorAll(".scan-suggest-item");
+    rows.forEach((r, i) => {
+        const isActive = i === activeSuggestIdx;
+        r.classList.toggle("active", isActive);
+        if (isActive) r.scrollIntoView({ block: "nearest" });
+    });
+}
+
+function selectSuggestionToPreview(item) {
+    hideSuggestDropdown();
+    const scanInp = document.getElementById("barcode-scan-input");
+    if (scanInp) scanInp.value = "";
+    showScanPreview({
+        code: item.bc || item.lbc || item.sku,
+        sku: item.sku,
+        bc: item.bc || item.lbc || "",
+        name: item.name,
+        price: item.price || 0,
+        matched: true
+    });
+}
+
+function showScanPreview(partObj) {
+    pendingScannedPart = partObj;
+    const card = document.getElementById("scan-preview-card");
+    const skuEl = document.getElementById("scan-preview-sku");
+    const bcEl = document.getElementById("scan-preview-bc");
+    const priceEl = document.getElementById("scan-preview-price");
+    const nameEl = document.getElementById("scan-preview-name");
+    const addBtn = document.getElementById("btn-confirm-add-part");
+
+    if (!card) return;
+    card.classList.toggle("unknown", !partObj.matched);
+
+    if (skuEl) skuEl.innerText = partObj.matched ? (partObj.sku || partObj.code) : "NOT IN CATALOG";
+    if (bcEl) bcEl.innerText = partObj.bc && partObj.bc !== partObj.sku ? `BC: ${partObj.bc}` : (partObj.matched ? "" : partObj.code);
+    if (priceEl) {
+        if (partObj.price > 0) {
+            priceEl.innerText = `$${partObj.price}`;
+            priceEl.classList.remove("hidden");
+        } else {
+            priceEl.classList.add("hidden");
+        }
+    }
+    if (nameEl) {
+        nameEl.innerText = partObj.matched
+            ? partObj.name
+            : `Unlisted barcode: ${partObj.code}`;
+    }
+    if (addBtn) {
+        addBtn.innerText = partObj.matched ? "✅ Add Part" : "✅ Add Raw Barcode";
+    }
+
+    card.classList.remove("hidden");
+}
+
+function clearScanPreview() {
+    pendingScannedPart = null;
+    const card = document.getElementById("scan-preview-card");
+    if (card) card.classList.add("hidden");
+}
+
+function confirmAddPendingPart() {
+    if (!pendingScannedPart) return;
+    const part = pendingScannedPart;
+
+    const existing = scannedParts.find(
+        (p) => normalizeScanKey(p.code) === normalizeScanKey(part.code) || (part.matched && p.sku && p.sku === part.sku)
+    );
+
+    if (existing) {
+        existing.qty += 1;
+        if (typeof showMenuToast === "function") {
+            showMenuToast(`✅ Added: ${existing.name} (×${existing.qty})`);
+        }
+    } else {
+        scannedParts.push({
+            code: part.code,
+            sku: part.sku,
+            name: part.matched ? part.name : `Barcode: ${part.code}`,
+            price: part.price || 0,
+            qty: 1,
+            matched: part.matched
+        });
+        if (typeof showMenuToast === "function") {
+            showMenuToast(`✅ Added: ${part.matched ? part.name : part.code}`);
+        }
+    }
+
+    const statusEl = document.getElementById("partsStatus");
+    if (statusEl && statusEl.value === "No parts required") {
+        statusEl.value = "Parts in stock";
+        toggleOrderSource();
+    }
+
+    clearScanPreview();
+    renderScannedParts();
+    updateLiveNote();
+
+    const scanInp = document.getElementById("barcode-scan-input");
+    if (scanInp) {
+        scanInp.value = "";
+        scanInp.focus();
+    }
+}
+
+// Handle Zebra trigger (Enter/Tab) or clicking 🔍 lookup button: PREVIEW first!
+function handleScanOrLookup(rawVal) {
+    const code = String(rawVal || "").trim();
+    if (!code) return;
+
+    // 1. If user highlighted a suggestion in dropdown with arrow keys, preview that
+    if (activeSuggestIdx >= 0 && currentSuggestions[activeSuggestIdx]) {
+        selectSuggestionToPreview(currentSuggestions[activeSuggestIdx]);
+        return;
+    }
+
+    // 2. Try exact Barcode / Label Barcode / SKU match first (Zebra hardware scan path)
+    const hit = lookupBarcode(code);
+    if (hit) {
+        hideSuggestDropdown();
+        const scanInp = document.getElementById("barcode-scan-input");
+        if (scanInp) scanInp.value = "";
+        showScanPreview({
+            code,
+            sku: hit.sku,
+            bc: hit.bc || hit.lbc || code,
+            name: hit.name,
+            price: hit.price || 0,
+            matched: true
+        });
+        return;
+    }
+
+    // 3. Not an exact barcode: check autocomplete suggestions
+    const suggestions = searchCatalogSuggestions(code, 20);
+    if (suggestions.length === 1) {
+        selectSuggestionToPreview(suggestions[0]);
+        return;
+    }
+    if (suggestions.length > 1) {
+        renderSuggestDropdown(code);
+        return;
+    }
+
+    // 4. Completely unlisted barcode: preview raw code so user can decide to Add or Cancel
+    hideSuggestDropdown();
+    const scanInp = document.getElementById("barcode-scan-input");
+    if (scanInp) scanInp.value = "";
+    showScanPreview({
+        code,
+        sku: code,
+        bc: code,
+        name: `Barcode: ${code}`,
+        price: 0,
+        matched: false
+    });
+}
+
+function removeScannedPart(idx) {
+    if (scannedParts[idx].qty > 1) {
+        scannedParts[idx].qty -= 1;
+    } else {
+        scannedParts.splice(idx, 1);
+    }
+    renderScannedParts();
+    updateLiveNote();
+}
+
+function renderScannedParts() {
+    const listEl = document.getElementById("scanned-parts-list");
+    if (!listEl) return;
+    listEl.innerHTML = "";
+
+    scannedParts.forEach((p, idx) => {
+        const chip = document.createElement("span");
+        chip.className = "scanned-part-chip" + (p.matched ? "" : " unknown");
+
+        const skuTag = document.createElement("span");
+        skuTag.className = "scanned-part-sku";
+        skuTag.innerText = p.sku || p.code;
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "scanned-part-name";
+        nameEl.title = p.name;
+        const qtyStr = p.qty > 1 ? ` ×${p.qty}` : "";
+        const priceStr = p.price > 0 ? ` ($${p.price})` : "";
+        nameEl.innerText = `${p.name}${priceStr}${qtyStr}`;
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "quote-item-del";
+        delBtn.innerText = "✕";
+        delBtn.title = "Remove 1";
+        delBtn.addEventListener("click", () => removeScannedPart(idx));
+
+        chip.appendChild(skuTag);
+        chip.appendChild(nameEl);
+        chip.appendChild(delBtn);
+        listEl.appendChild(chip);
+    });
+}
+
+// Lightweight RFC-4180 CSV line parser for Custom CSV Catalog import
+function parseCSVLine(line) {
+    const out = [];
+    let cur = "";
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (inQuotes) {
+            if (ch === '"' && line[i + 1] === '"') {
+                cur += '"';
+                i++;
+            } else if (ch === '"') {
+                inQuotes = false;
+            } else {
+                cur += ch;
+            }
+        } else {
+            if (ch === '"') {
+                inQuotes = true;
+            } else if (ch === ',') {
+                out.push(cur.trim());
+                cur = "";
+            } else {
+                cur += ch;
+            }
+        }
+    }
+    out.push(cur.trim());
+    return out;
+}
+
+function handleCustomCSVImport(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    const statusEl = document.getElementById("catalog-settings-status");
+    if (statusEl) statusEl.innerText = "⏳ Parsing CSV... please wait...";
+
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+        try {
+            const text = e.target.result;
+            const lines = text.split(/\r?\n/);
+            if (lines.length < 2) throw new Error("Empty CSV");
+
+            const headers = parseCSVLine(lines[0]).map((h) => h.toLowerCase().replace(/^\ufeff/, ""));
+            const idxBc = headers.findIndex((h) => h === "barcode" || h === "upc" || h === "ean");
+            const idxLbc = headers.findIndex((h) => h.includes("label barcode") || h === "label_barcode");
+            const idxSku = headers.findIndex((h) => h === "sku" || h === "item code" || h === "code");
+            const idxName = headers.findIndex((h) => h.includes("display name") || h === "name" || h === "description" || h === "product name");
+            const idxPrice = headers.findIndex((h) => h.includes("club price") || h.includes("retail") || h.includes("rrp") || h === "price" || h.includes("sell price"));
+
+            if (idxName === -1 || (idxBc === -1 && idxLbc === -1 && idxSku === -1)) {
+                throw new Error("CSV must have Display Name (or Name) and at least Barcode / Label Barcode / SKU columns.");
+            }
+
+            const records = [];
+            for (let i = 1; i < lines.length; i++) {
+                const ln = lines[i];
+                if (!ln || !ln.trim()) continue;
+                const cols = parseCSVLine(ln);
+                const bc = idxBc >= 0 ? (cols[idxBc] || "") : "";
+                const lbc = idxLbc >= 0 ? (cols[idxLbc] || "") : "";
+                const sku = idxSku >= 0 ? (cols[idxSku] || "") : "";
+                const name = cols[idxName] || "";
+                const priceRaw = idxPrice >= 0 ? (cols[idxPrice] || "").replace(/[^0-9.]/g, "") : "";
+                const price = priceRaw ? parseFloat(priceRaw) || 0 : 0;
+                if (name && (bc || lbc || sku)) {
+                    records.push(price > 0 ? [bc, lbc, sku, name, price] : [bc, lbc, sku, name]);
+                }
+            }
+
+            if (records.length === 0) throw new Error("No valid product rows found.");
+
+            const label = `Custom CSV (${file.name})`;
+            await idbSetCatalog(records, label);
+            indexCatalogRecords(records, label);
+            alert(`✅ Imported ${records.length.toLocaleString()} items into local barcode catalog!`);
+        } catch (err) {
+            alert("CSV Import failed: " + err.message);
+            updateCatalogStatusUI();
+        } finally {
+            event.target.value = "";
+        }
+    };
+    reader.readAsText(file);
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+    initPartsCatalog();
+
+    const scanInp = document.getElementById("barcode-scan-input");
+    const lookupBtn = document.getElementById("btn-scan-lookup");
+    const kbdBtn = document.getElementById("btn-toggle-kbd");
+    const confirmAddBtn = document.getElementById("btn-confirm-add-part");
+    const cancelPreviewBtn = document.getElementById("btn-cancel-preview");
+    const importCsvBtn = document.getElementById("btn-import-csv-catalog");
+    const resetCsvBtn = document.getElementById("btn-reset-csv-catalog");
+    const importCsvInp = document.getElementById("import-csv-input");
+    const scanBox = document.getElementById("zebra-scan-box");
+
+    if (scanInp) {
+        scanInp.addEventListener("input", () => {
+            clearTimeout(suggestTimer);
+            const val = scanInp.value;
+            if (val.trim().length < 2) {
+                hideSuggestDropdown();
+                return;
+            }
+            suggestTimer = setTimeout(() => {
+                renderSuggestDropdown(scanInp.value);
+            }, 120);
+        });
+
+        scanInp.addEventListener("keydown", (e) => {
+            if (e.key === "ArrowDown" && currentSuggestions.length > 0) {
+                e.preventDefault();
+                activeSuggestIdx = (activeSuggestIdx + 1) % currentSuggestions.length;
+                updateActiveSuggestHighlight();
+                return;
+            }
+            if (e.key === "ArrowUp" && currentSuggestions.length > 0) {
+                e.preventDefault();
+                activeSuggestIdx = (activeSuggestIdx - 1 + currentSuggestions.length) % currentSuggestions.length;
+                updateActiveSuggestHighlight();
+                return;
+            }
+            if (e.key === "Escape") {
+                hideSuggestDropdown();
+                return;
+            }
+            if (e.key === "Enter" || e.key === "Tab") {
+                if (scanInp.value.trim()) {
+                    e.preventDefault();
+                    clearTimeout(suggestTimer);
+                    handleScanOrLookup(scanInp.value);
+                }
+            }
+        });
+    }
+
+    if (lookupBtn && scanInp) {
+        lookupBtn.addEventListener("click", () => {
+            if (scanInp.value.trim()) {
+                clearTimeout(suggestTimer);
+                handleScanOrLookup(scanInp.value);
+            }
+        });
+    }
+
+    if (confirmAddBtn) {
+        confirmAddBtn.addEventListener("click", confirmAddPendingPart);
+    }
+
+    if (cancelPreviewBtn) {
+        cancelPreviewBtn.addEventListener("click", () => {
+            clearScanPreview();
+            if (scanInp) scanInp.focus();
+        });
+    }
+
+    document.addEventListener("click", (e) => {
+        if (scanBox && !scanBox.contains(e.target)) {
+            hideSuggestDropdown();
+        }
+    });
+
+    if (kbdBtn && scanInp) {
+        kbdBtn.addEventListener("click", () => {
+            suppressSoftKbd = !suppressSoftKbd;
+            scanInp.setAttribute("inputmode", suppressSoftKbd ? "none" : "text");
+            kbdBtn.classList.toggle("kbd-off", suppressSoftKbd);
+            kbdBtn.title = suppressSoftKbd
+                ? "Zebra Hardware Scan Mode (Soft keyboard hidden)"
+                : "Normal Keyboard Mode (Tap to hide soft keyboard on Zebra)";
+            scanInp.focus();
+            if (typeof showMenuToast === "function") {
+                showMenuToast(suppressSoftKbd ? "🔫 Hardware Scan Mode (Keyboard hidden)" : "⌨️ Soft Keyboard Enabled");
+            }
+        });
+    }
+
+    if (importCsvBtn && importCsvInp) {
+        importCsvBtn.addEventListener("click", () => importCsvInp.click());
+        importCsvInp.addEventListener("change", handleCustomCSVImport);
+    }
+
+    if (resetCsvBtn) {
+        resetCsvBtn.addEventListener("click", async () => {
+            if (confirm("Reset barcode catalog back to built-in 91,511 items?")) {
+                await idbClearCatalog();
+                await initPartsCatalog();
+                if (typeof showMenuToast === "function") showMenuToast("🔄 Built-in catalog restored");
+            }
+        });
+    }
+});
+
+// ==================== v3.4 UI ENHANCEMENTS: SUMMARY BAR, COLLAPSIBLE, UNDO CLEAR, DARK MODE ====================
+let lastClearedSnapshot = null;
+let undoToastTimer = null;
+
+function updateSummaryAndBadges() {
+    const sumMech = document.getElementById("sum-mech");
+    const sumSvc = document.getElementById("sum-svc");
+    const sumIssues = document.getElementById("sum-issues");
+    const sumParts = document.getElementById("sum-parts");
+    const sumQuote = document.getElementById("sum-quote");
+
+    if (sumMech) {
+        sumMech.innerText = selectedMechanic ? `👤 ${selectedMechanic}` : "👤 Mechanic";
+        sumMech.classList.toggle("filled-job", !!selectedMechanic);
+    }
+    if (sumSvc) {
+        sumSvc.innerText = selectedServiceType ? `🔧 ${selectedServiceType}` : "🔧 Service";
+        sumSvc.classList.toggle("filled-svc", !!selectedServiceType);
+    }
+
+    let issueCount = selectedIssues.size;
+    Object.keys(customIssuesByCategory).forEach((cat) => {
+        if (customIssuesByCategory[cat] && customIssuesByCategory[cat].trim()) issueCount++;
+    });
+    if (sumIssues) {
+        sumIssues.innerText = `${issueCount} issue${issueCount === 1 ? "" : "s"}`;
+        sumIssues.classList.toggle("filled-iss", issueCount > 0);
+    }
+
+    const scannedQty = (typeof scannedParts !== "undefined")
+        ? scannedParts.reduce((acc, p) => acc + (p.qty || 1), 0)
+        : 0;
+    const customPartEl = document.getElementById("custom-part-input");
+    const customPartCnt = customPartEl && customPartEl.value.trim() ? 1 : 0;
+    const totalParts = scannedQty + selectedParts.size + customPartCnt;
+    if (sumParts) {
+        sumParts.innerText = `📦 ${totalParts} part${totalParts === 1 ? "" : "s"}`;
+        sumParts.classList.toggle("filled-prt", totalParts > 0);
+    }
+
+    const qVal = document.getElementById("maxQuote") ? document.getElementById("maxQuote").value.trim() : "";
+    if (sumQuote) {
+        sumQuote.innerText = qVal ? `💲 $${qVal}` : "💲 $0";
+        sumQuote.classList.toggle("filled-quo", !!qVal);
+    }
+
+    // Collapsible badges
+    const ctxBadge = document.getElementById("context-count-badge");
+    const customNotesVal = document.getElementById("custom-notes") ? document.getElementById("custom-notes").value.trim() : "";
+    const ctxCount = selectedQuickNotes.size + (customNotesVal ? 1 : 0);
+    if (ctxBadge) {
+        ctxBadge.innerText = String(ctxCount);
+        ctxBadge.classList.toggle("hidden", ctxCount === 0);
+    }
+
+    const partsBadge = document.getElementById("common-parts-badge");
+    const commonCnt = selectedParts.size + customPartCnt;
+    if (partsBadge) {
+        partsBadge.innerText = String(commonCnt);
+        partsBadge.classList.toggle("hidden", commonCnt === 0);
+    }
+}
+
+function captureFormSnapshot() {
+    return {
+        selectedMechanic,
+        selectedServiceType,
+        selectedPickupPref,
+        selectedIssues: Array.from(selectedIssues.entries()),
+        customIssuesByCategory: JSON.parse(JSON.stringify(customIssuesByCategory)),
+        selectedQuickNotes: Array.from(selectedQuickNotes),
+        selectedParts: Array.from(selectedParts),
+        quotePartsMode,
+        customNotes: document.getElementById("custom-notes").value,
+        customPickup: document.getElementById("custom-pickup-input").value,
+        customPart: document.getElementById("custom-part-input").value,
+        partsStatusIdx: document.getElementById("partsStatus").selectedIndex,
+        orderSource: document.getElementById("orderSource").value,
+        maxQuote: document.getElementById("maxQuote").value,
+        selectedQuoteItems: typeof selectedQuoteItems !== "undefined" ? JSON.parse(JSON.stringify(selectedQuoteItems)) : [],
+        scannedParts: typeof scannedParts !== "undefined" ? JSON.parse(JSON.stringify(scannedParts)) : []
+    };
+}
+
+function restoreFormSnapshot(snap) {
+    if (!snap) return;
+    selectedMechanic = snap.selectedMechanic || "";
+    selectedServiceType = snap.selectedServiceType || "";
+    selectedPickupPref = snap.selectedPickupPref || "";
+    selectedIssues = new Map(snap.selectedIssues || []);
+    customIssuesByCategory = snap.customIssuesByCategory || {};
+    selectedQuickNotes = new Set(snap.selectedQuickNotes || []);
+    selectedParts = new Set(snap.selectedParts || []);
+    quotePartsMode = snap.quotePartsMode || "Including Parts";
+    document.getElementById("custom-notes").value = snap.customNotes || "";
+    document.getElementById("custom-pickup-input").value = snap.customPickup || "";
+    document.getElementById("custom-part-input").value = snap.customPart || "";
+    document.getElementById("partsStatus").selectedIndex = snap.partsStatusIdx || 0;
+    document.getElementById("orderSource").value = snap.orderSource || "";
+    document.getElementById("maxQuote").value = snap.maxQuote || "";
+    if (typeof selectedQuoteItems !== "undefined") {
+        selectedQuoteItems = snap.selectedQuoteItems || [];
+        if (typeof renderSelectedQuoteItems === "function") renderSelectedQuoteItems();
+    }
+    if (typeof scannedParts !== "undefined") {
+        scannedParts = snap.scannedParts || [];
+        if (typeof renderScannedParts === "function") renderScannedParts();
+    }
+    toggleOrderSource();
+    renderAll();
+}
+
+function showUndoToast() {
+    const toast = document.getElementById("undo-toast");
+    if (!toast) return;
+    toast.classList.remove("hidden");
+    clearTimeout(undoToastTimer);
+    undoToastTimer = setTimeout(() => {
+        toast.classList.add("hidden");
+        lastClearedSnapshot = null;
+    }, 4500);
+}
+
+function applyTheme(isDark, persist = true) {
+    document.body.classList.toggle("dark-theme", isDark);
+    const btn = document.getElementById("btn-toggle-theme");
+    if (btn) btn.innerText = isDark ? "☀️" : "🌙";
+    if (persist) {
+        const val = isDark ? "dark" : "light";
+        if (hasChromeStorage) {
+            chrome.storage.local.set({ workshopThemeV3: val });
+        } else {
+            localStorage.setItem("workshopThemeV3", val);
+        }
+    }
+}
+
+function loadSavedTheme() {
+    if (hasChromeStorage) {
+        chrome.storage.local.get(["workshopThemeV3"], (res) => {
+            applyTheme(res.workshopThemeV3 === "dark", false);
+        });
+    } else {
+        applyTheme(localStorage.getItem("workshopThemeV3") === "dark", false);
+    }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+    loadSavedTheme();
+
+    const themeBtn = document.getElementById("btn-toggle-theme");
+    if (themeBtn) {
+        themeBtn.addEventListener("click", () => {
+            applyTheme(!document.body.classList.contains("dark-theme"), true);
+        });
+    }
+
+    // Summary bar smooth scroll
+    document.querySelectorAll(".summary-chip[data-scroll]").forEach((chip) => {
+        chip.addEventListener("click", () => {
+            const target = document.getElementById(chip.getAttribute("data-scroll"));
+            if (target) {
+                target.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+        });
+    });
+
+    // Collapsible sections
+    const ctxHeader = document.getElementById("toggle-context-header");
+    const ctxBody = document.getElementById("context-collapse-body");
+    if (ctxHeader && ctxBody) {
+        ctxHeader.addEventListener("click", () => {
+            const collapsed = ctxBody.classList.toggle("collapsed");
+            ctxHeader.classList.toggle("is-collapsed", collapsed);
+        });
+    }
+
+    const partsHeader = document.getElementById("toggle-parts-header");
+    const partsBody = document.getElementById("parts-collapse-body");
+    if (partsHeader && partsBody) {
+        partsHeader.addEventListener("click", () => {
+            const collapsed = partsBody.classList.toggle("collapsed");
+            partsHeader.classList.toggle("is-collapsed", collapsed);
+        });
+    }
+
+    // Undo clear button
+    const undoBtn = document.getElementById("btn-undo-clear");
+    if (undoBtn) {
+        undoBtn.addEventListener("click", () => {
+            if (lastClearedSnapshot) {
+                restoreFormSnapshot(lastClearedSnapshot);
+                lastClearedSnapshot = null;
+                const toast = document.getElementById("undo-toast");
+                if (toast) toast.classList.add("hidden");
+                clearTimeout(undoToastTimer);
+                if (typeof showMenuToast === "function") showMenuToast("↩️ Restored previous note");
+            }
         });
     }
 });

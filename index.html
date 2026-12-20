@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>Workshop Fast Notes Pro 3.0</title>
+<title>Workshop Fast Notes Pro 3.4</title>
 <meta name="theme-color" content="#1e3a5f">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -16,19 +16,30 @@
 <body>
 <header class="app-header">
     <div class="header-title">
-        <h1>⚡ Fast Notes Pro 3.0</h1>
+        <h1>⚡ Fast Notes Pro 3.4</h1>
     </div>
     <div class="header-actions">
+        <button id="btn-toggle-theme" class="btn-header" title="Toggle Dark / Light Mode">🌙</button>
+        <button id="btn-open-inbox" class="btn-header btn-inbox" title="Notes received from Phone">📥 Inbox<span id="inbox-badge" class="inbox-badge hidden">0</span></button>
         <button id="btn-install-pwa" class="btn-header hidden" title="Install as Offline App">📲 Install</button>
         <button id="btn-open-settings" class="btn-header" title="Customize & Backup">⚙️ Settings</button>
     </div>
 </header>
 
+<!-- Live Status Summary Bar -->
+<div id="summary-bar" class="summary-bar" aria-label="Live Job Summary">
+    <span class="summary-chip" data-scroll="sec-job" id="sum-mech">👤 Mechanic</span>
+    <span class="summary-chip" data-scroll="sec-job" id="sum-svc">🔧 Service</span>
+    <span class="summary-chip" data-scroll="sec-issues" id="sum-issues">0 issues</span>
+    <span class="summary-chip" data-scroll="sec-parts" id="sum-parts">📦 0 parts</span>
+    <span class="summary-chip" data-scroll="sec-parts" id="sum-quote">💲 $0</span>
+</div>
+
 <main class="main-layout">
     <!-- Left Pane -->
     <div class="left-pane">
         <!-- 0. Job Info -->
-        <section class="panel-card">
+        <section id="sec-job" class="panel-card card-job">
             <div class="section-heading">
                 <span>0. Job Info</span>
                 <span class="hint-text">Tap again to deselect</span>
@@ -46,7 +57,7 @@
         </section>
 
         <!-- 1. Interactive 2D Bike Map & Issues -->
-        <section class="panel-card">
+        <section id="sec-issues" class="panel-card card-issues">
             <div class="section-heading">
                 <span>1. Customer Issues</span>
                 <div class="segmented-toggle" role="group">
@@ -232,20 +243,26 @@
             </div>
         </section>
 
-        <!-- 2. Quick Context -->
-        <section class="panel-card">
-            <div class="section-heading">
+        <!-- 2. Quick Context (Collapsible) -->
+        <section id="sec-context" class="panel-card card-context">
+            <div class="section-heading collapsible-header is-collapsed" id="toggle-context-header">
                 <span>2. Quick Context</span>
+                <span class="collapse-right">
+                    <span id="context-count-badge" class="collapse-count-badge hidden">0</span>
+                    <span class="collapse-chevron">▼</span>
+                </span>
             </div>
-            <div id="quick-notes-container" class="tag-grid"></div>
-            <input type="text" id="custom-notes" class="custom-issue-input" placeholder="➕ Any extra overall notes... (Optional)">
+            <div id="context-collapse-body" class="collapsible-body collapsed">
+                <div id="quick-notes-container" class="tag-grid"></div>
+                <input type="text" id="custom-notes" class="custom-issue-input" placeholder="➕ Any extra overall notes... (Optional)">
+            </div>
         </section>
     </div>
 
     <!-- Right Pane -->
     <div class="right-pane">
         <!-- 3. Parts, Quote & Pick Up Preference -->
-        <section class="panel-card">
+        <section id="sec-parts" class="panel-card card-parts">
             <div class="section-heading">
                 <span>3. Parts, Quote &amp; Pick Up</span>
             </div>
@@ -295,23 +312,58 @@
             </div>
 
             <div class="parts-section-divider">
-                <div class="sub-label">Parts Likely Needed (Multi-Select)</div>
-                <div id="parts-container" class="pill-grid"></div>
-                <input type="text" id="custom-part-input" class="custom-issue-input" placeholder="➕ Other part(s)... (e.g. Hanger, BB)">
+                <div class="zebra-scan-box" id="zebra-scan-box">
+                    <div class="zebra-scan-header">
+                        <span class="zebra-scan-title">🔫 Zebra Scan / Part Search</span>
+                        <span id="catalog-status-badge" class="catalog-status-badge">Loading...</span>
+                    </div>
+                    <div class="scan-input-wrap">
+                        <div class="scan-input-row">
+                            <input type="text" id="barcode-scan-input" class="scan-input" placeholder="Scan barcode or search (e.g. HG40)..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+                            <button type="button" id="btn-toggle-kbd" class="btn-kbd-toggle" title="Toggle On-Screen Keyboard (useful on Zebra handheld)">⌨️</button>
+                            <button type="button" id="btn-scan-lookup" class="btn-scan-action" title="Look up barcode or SKU">🔍</button>
+                        </div>
+                        <div id="scan-suggest-dropdown" class="scan-suggest-dropdown hidden"></div>
+                    </div>
+
+                    <!-- Preview Card: shows scanned/selected part before adding -->
+                    <div id="scan-preview-card" class="scan-preview-card hidden">
+                        <div class="scan-preview-badges">
+                            <span id="scan-preview-sku" class="scanned-part-sku"></span>
+                            <span id="scan-preview-bc" class="scan-preview-bc"></span>
+                            <span id="scan-preview-price" class="scan-preview-price hidden"></span>
+                        </div>
+                        <div id="scan-preview-name" class="scan-preview-name"></div>
+                        <div class="scan-preview-actions">
+                            <button type="button" id="btn-confirm-add-part" class="btn-preview-add">✅ Add Part</button>
+                            <button type="button" id="btn-cancel-preview" class="btn-preview-cancel">✕ Cancel</button>
+                        </div>
+                    </div>
+
+                    <div id="scanned-parts-list" class="scanned-parts-list"></div>
+                </div>
+
+                <div class="collapsible-sub-header is-collapsed" id="toggle-parts-header">
+                    <div class="sub-label" style="margin:0;">Parts Likely Needed (Quick Pills)</div>
+                    <span class="collapse-right">
+                        <span id="common-parts-badge" class="collapse-count-badge teal hidden">0</span>
+                        <span class="collapse-chevron">▼</span>
+                    </span>
+                </div>
+                <div id="parts-collapse-body" class="collapsible-body collapsed" style="margin-top:6px;">
+                    <div id="parts-container" class="pill-grid"></div>
+                    <input type="text" id="custom-part-input" class="custom-issue-input" placeholder="➕ Other part(s)... (e.g. Hanger, BB)">
+                </div>
             </div>
         </section>
 
         <!-- Live Preview -->
-        <section class="panel-card">
+        <section id="sec-note" class="panel-card card-note">
             <div class="section-heading">
                 <span>Live Receive-In Note</span>
                 <span class="hint-text">Auto-updates</span>
             </div>
             <textarea id="outputLog" class="output-textarea" placeholder="Tap any part on the 2D bike or options above to build your note..."></textarea>
-            <div class="action-row">
-                <button id="btn-copy" class="btn-primary">📋 Copy to Portal</button>
-                <button id="btn-clear" class="btn-secondary">🗑️ Clear</button>
-            </div>
         </section>
     </div>
 </main>
@@ -329,6 +381,28 @@
                 <button type="button" id="btn-copy-config" class="btn-backup">📋 Copy JSON</button>
             </div>
             <input type="file" id="import-file-input" accept=".json,application/json" class="hidden">
+        </div>
+
+        <!-- Phone <-> PC Sync Settings -->
+        <div class="sync-settings-box">
+            <div class="sync-settings-title">📡 Phone ↔ PC Sync (Relay to Hubtiger)</div>
+            <div class="hint-text">Enter the SAME private code on your phone &amp; store PC to beam notes instantly without logging in.</div>
+            <div class="add-row" style="margin-top: 7px;">
+                <input type="text" id="syncCodeInput" class="form-input" placeholder="e.g. fn-store-a8k3p9">
+                <button type="button" id="btn-gen-sync-code" class="btn-small btn-navy" title="Generate random private code">🎲 Random</button>
+            </div>
+            <div id="syncStatusHint" class="sync-status-line">Status: Not configured</div>
+        </div>
+
+        <!-- Parts Barcode Catalog Settings -->
+        <div class="catalog-settings-box">
+            <div class="catalog-settings-title">📦 Parts Barcode Catalog (Zebra Lookup)</div>
+            <div id="catalog-settings-status" class="hint-text">Loading built-in catalog...</div>
+            <div class="backup-btn-row" style="grid-template-columns: 1.4fr 1fr; margin-top: 7px;">
+                <button type="button" id="btn-import-csv-catalog" class="btn-backup primary" style="background:#0f766e; border-color:#0f766e;">📥 Import Custom CSV</button>
+                <button type="button" id="btn-reset-csv-catalog" class="btn-backup" style="color:#0f766e; border-color:#0f766e;">🔄 Reset Built-in</button>
+            </div>
+            <input type="file" id="import-csv-input" accept=".csv,text/csv" class="hidden">
         </div>
 
         <h2>⚙️ Mechanics</h2>
@@ -439,6 +513,41 @@
     </div>
 </div>
 <div id="menu-toast" class="menu-toast"></div>
+
+<!-- Phone Sync Inbox Modal -->
+<div id="inboxModal" class="modal-overlay hidden">
+    <div class="modal-content">
+        <div class="menu-header-row">
+            <h2>📥 Sync Inbox (From Phone)</h2>
+            <div class="menu-header-btns">
+                <button type="button" id="btn-refresh-inbox" class="btn-small">🔄 Refresh</button>
+                <button type="button" id="btn-close-inbox" class="btn-small btn-navy">✕ Close</button>
+            </div>
+        </div>
+        <div class="inbox-bar">
+            <span>Channel: <strong id="inbox-channel-label">Not set</strong></span>
+            <button type="button" id="btn-inbox-open-settings" class="btn-small">⚙️ Set Code</button>
+        </div>
+        <div id="inbox-list" class="inbox-list"></div>
+    </div>
+</div>
+
+
+<!-- Sticky Bottom Action Bar -->
+<div class="sticky-footer" role="region" aria-label="Quick Actions">
+    <div class="sticky-footer-inner">
+        <button id="btn-copy" class="btn-primary">📋 Copy Note</button>
+        <button type="button" id="btn-sync-send" class="btn-sync-send" title="Send note to synced Phone / PC">📤 Send to PC</button>
+        <button id="btn-clear" class="btn-secondary">🗑️ Clear</button>
+    </div>
+</div>
+
+<!-- 4-Second Undo Toast -->
+<div id="undo-toast" class="undo-toast hidden">
+    <span>🗑️ Form cleared</span>
+    <button type="button" id="btn-undo-clear" class="btn-undo-action">↩️ Undo</button>
+</div>
+
 <script src="./app.js"></script>
 </body>
 </html>

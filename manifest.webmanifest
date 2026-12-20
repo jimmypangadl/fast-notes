@@ -1,7 +1,7 @@
 {
-  "name": "Workshop Fast Notes Pro 3.0",
+  "name": "Workshop Fast Notes Pro 3.4",
   "short_name": "Fast Notes",
-  "description": "Offline-ready workshop receive-in notes generator with 2D Bike Map, Pick Up Preference, and built-in Price Menu.",
+  "description": "Offline-ready Zebra & mobile workshop receive-in app with Color-Coded UI, Live Summary Bar, Sticky Footer, Undo Clear, Dark Mode, and 91k Barcode Scan Preview & Autocomplete.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
