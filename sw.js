@@ -1,4 +1,4 @@
-const CACHE_NAME = "fast-notes-pro-v3.5-zebra";
+const CACHE_NAME = "fast-notes-pro-v3.5.1-zebra";
 const CORE_ASSETS = [
   "./",
   "./index.html",

@@ -1697,12 +1697,11 @@ async function sendNoteToSync() {
     const safeTitle = rawTitle.replace(/[^\x20-\x7E]/g, "").trim() || "Workshop Note";
 
     try {
-        const res = await fetch(`https://ntfy.sh/${encodeURIComponent(syncCode)}`, {
+        // Use query param for title (no custom headers) to keep it a CORS Simple Request on mobile/PWA
+        const postUrl = `https://ntfy.sh/${encodeURIComponent(syncCode)}?title=${encodeURIComponent(safeTitle)}`;
+        const res = await fetch(postUrl, {
             method: "POST",
-            body: noteText,
-            headers: {
-                "Title": safeTitle
-            }
+            body: noteText
         });
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json().catch(() => ({}));
@@ -1727,7 +1726,7 @@ async function sendNoteToSync() {
             sendBtn.disabled = false;
             sendBtn.innerText = origText;
         }
-        alert("Send failed: Please check internet connection and try again.");
+        alert("Send failed (" + (err && err.message ? err.message : "Network error") + "). Please check internet or try again.");
     }
 }
 
